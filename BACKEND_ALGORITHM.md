@@ -1,4 +1,4 @@
-# Backend Algorithm (v3.0.0)
+# Backend Algorithm (v3.1.0)
 
 [简体中文](docs/ALGORITHM.zh-CN.md)
 
@@ -70,4 +70,4 @@ $env:PYTHONPATH = (Resolve-Path .\src).Path
 .\.venv\Scripts\python.exe -m unittest discover -s .\tests -v
 ```
 
-The v3.0.0 suite contains 34 tests covering geometry constraints, point/line conversion, vector format round trips, backups, progress, and the area-only rule.
+The v3.1.0 suite contains 37 tests covering geometry constraints, point/line conversion, vector format round trips, backups, progress, the area-only rule, and deterministic performance-path checks. Independent candidate producers may run concurrently, but candidates are consumed in the original deterministic order.

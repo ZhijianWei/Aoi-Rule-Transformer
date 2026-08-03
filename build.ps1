@@ -7,11 +7,11 @@ $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PythonExe = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
 $PyInstallerExe = Join-Path $ProjectRoot ".venv\Scripts\pyinstaller.exe"
-$Version = "3.0.0"
+$Version = "3.1.0"
 $ExeName = -join (@(0x77E2, 0x91CF, 0x8303, 0x56F4, 0x89C4, 0x5219, 0x4FEE, 0x6539, 0x5DE5, 0x5177) | ForEach-Object { [char]$_ })
 $ExeName = "${ExeName}${Version}"
 $DistDir = Join-Path $ProjectRoot "dist"
-$ReleaseDir = Join-Path $ProjectRoot "release_v3.0.0"
+$ReleaseDir = Join-Path $ProjectRoot "release_v$Version"
 $WorkDir = Join-Path $ProjectRoot "build_artifacts\pyinstaller"
 $SpecDir = Join-Path $ProjectRoot "build_artifacts"
 
@@ -64,7 +64,7 @@ Copy-Item -LiteralPath (Join-Path $ProjectRoot "README.zh-CN.md") -Destination (
 Copy-Item -LiteralPath (Join-Path $ProjectRoot "BACKEND_ALGORITHM.md") -Destination (Join-Path $ReleaseDir "BACKEND_ALGORITHM.md") -Force
 Copy-Item -LiteralPath (Join-Path $ProjectRoot "docs\ALGORITHM.zh-CN.md") -Destination (Join-Path $ReleaseDir "ALGORITHM.zh-CN.md") -Force
 
-$SourceStage = Join-Path $ProjectRoot "build_artifacts\backend_source_v3.0.0"
+$SourceStage = Join-Path $ProjectRoot "build_artifacts\backend_source_v$Version"
 New-Item -ItemType Directory -Path (Join-Path $SourceStage "src\vector_rule_tool") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $SourceStage "tests") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $SourceStage "scripts") -Force | Out-Null
@@ -79,7 +79,7 @@ Copy-Item -LiteralPath (Join-Path $ProjectRoot "README.md") -Destination (Join-P
 Copy-Item -LiteralPath (Join-Path $ProjectRoot "README.zh-CN.md") -Destination (Join-Path $SourceStage "README.zh-CN.md") -Force
 Copy-Item -LiteralPath (Join-Path $ProjectRoot "BACKEND_ALGORITHM.md") -Destination (Join-Path $SourceStage "BACKEND_ALGORITHM.md") -Force
 Copy-Item -LiteralPath (Join-Path $ProjectRoot "docs\ALGORITHM.zh-CN.md") -Destination (Join-Path $SourceStage "docs\ALGORITHM.zh-CN.md") -Force
-Compress-Archive -Path (Join-Path $SourceStage "*") -DestinationPath (Join-Path $ReleaseDir "backend_source_v3.0.0.zip") -Force
+Compress-Archive -Path (Join-Path $SourceStage "*") -DestinationPath (Join-Path $ReleaseDir "backend_source_v$Version.zip") -Force
 
 $Visualization = Join-Path $ProjectRoot "v30_rule_validation\v30_rule_validation_overview.png"
 if (Test-Path -LiteralPath $Visualization) {
@@ -103,7 +103,7 @@ if (-not ($RuleOutputFolders | Where-Object { -not (Test-Path -LiteralPath $_) }
 }
 $HashTargets = @(
     "$ExeName.exe",
-    "backend_source_v3.0.0.zip",
+    "backend_source_v$Version.zip",
     "latest_rules_validation.json",
     "v30_rule_validation_overview.png",
     "rule_test_outputs.zip"

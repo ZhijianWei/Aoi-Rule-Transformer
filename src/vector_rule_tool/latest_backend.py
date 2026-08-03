@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import json
 import math
+import multiprocessing
+import os
 import time
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 from typing import Sequence
 
@@ -41,6 +44,85 @@ def _search_level(rule: RuleConfig) -> str:
         rule.cover_search_level,
         "balanced",
     )
+
+
+def _worker_count(rule: RuleConfig, task_count: int) -> int:
+    """Choose a bounded number of independent geometry-search workers."""
+
+    if task_count <= 1:
+        return 1
+    logical_cpus = max(1, os.cpu_count() or 1)
+    if rule.maximum_workers > 0:
+        requested = min(2, rule.maximum_workers, logical_cpus)
+    else:
+        # The current deterministic search has two expensive candidate
+        # producers that can run ahead of the ordered evaluator.
+        requested = min(
+            2,
+            logical_cpus,
+            max(2, math.ceil(logical_cpus / 2)),
+        )
+    return max(1, min(requested, task_count))
+
+
+def _optimize_initial_groups(
+    groups: list[minimum_cover.WorkGroup],
+    config: minimum_cover.ConstraintConfig,
+    rule: RuleConfig,
+    search_level: str,
+    progress: ProgressCallback | None,
+) -> list[minimum_cover.WorkGroup]:
+    """Optimise independent groups concurrently while preserving their order."""
+
+    task_count = len(groups)
+    worker_count = _worker_count(rule, task_count)
+
+    def report_completed(completed: int, group: minimum_cover.WorkGroup) -> None:
+        assert group.metrics is not None
+        _emit(
+            progress,
+            5.0 + 49.0 * completed / task_count,
+            (
+                f"单面优化 {completed}/{task_count} 完成："
+                f"来源 {','.join(group.source_labels)}，"
+                f"{group.metrics.area_m2 / 1_000_000.0:.3f} km²"
+            ),
+        )
+
+    def optimize_all(candidate_executor=None) -> None:
+        for index, group in enumerate(groups, start=1):
+            _emit(
+                progress,
+                5.0 + 49.0 * (index - 1) / task_count,
+                f"单面优化 {index}/{task_count}：来源 {group.source_labels[0]}",
+            )
+            minimum_cover._optimize_group(
+                group,
+                config,
+                search_level=search_level,
+                candidate_executor=candidate_executor,
+            )
+            report_completed(index, group)
+
+    if worker_count == 1:
+        optimize_all()
+        return groups
+
+    _emit(
+        progress,
+        5.0,
+        f"启用候选路径并行（{worker_count} 个计算进程）",
+    )
+    if config.min_edge_m <= 0:
+        with ThreadPoolExecutor(max_workers=worker_count) as executor:
+            optimize_all(executor)
+    else:
+        with ProcessPoolExecutor(
+            max_workers=worker_count,
+            mp_context=multiprocessing.get_context("spawn"),
+        ) as executor:
+            optimize_all(executor)
+    return groups
 
 
 def _constraint_config(rule: RuleConfig) -> minimum_cover.ConstraintConfig:
@@ -314,26 +396,13 @@ def process_minimum_cover(
         f"已读取 {len(dataset.features)} 个要素、{input_part_count} 个分片",
     )
 
-    for index, group in enumerate(groups, start=1):
-        _emit(
-            progress,
-            5.0 + 49.0 * (index - 1) / input_part_count,
-            f"单面优化 {index}/{input_part_count}：来源 {group.source_labels[0]}",
-        )
-        minimum_cover._optimize_group(
-            group,
-            config,
-            search_level=search_level,
-        )
-        assert group.metrics is not None
-        _emit(
-            progress,
-            5.0 + 49.0 * index / input_part_count,
-            (
-                f"单面优化 {index}/{input_part_count} 完成："
-                f"{group.metrics.area_m2 / 1_000_000.0:.3f} km²"
-            ),
-        )
+    groups = _optimize_initial_groups(
+        groups,
+        config,
+        rule,
+        search_level,
+        progress,
+    )
 
     if rule.merge_nearby and rule.merge_distance_km > 0:
         _emit(progress, 55.0, "开始经济融合，仅接受能减少采购总面积的合并")

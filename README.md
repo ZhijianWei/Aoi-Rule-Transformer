@@ -4,7 +4,7 @@
 
 AOI Rule Transformer is a Windows desktop and Python command-line tool for converting customer-provided point, line, or polygon AOIs into procurement-ready polygons for commercial satellite imagery ordering.
 
-Version **3.0.0** uses a constrained minimum-redundancy covering algorithm. It does not simply buffer the source geometry, and it does not claim a mathematical global optimum. Every delivered polygon is validated after it is written to disk.
+Version **3.1.0** uses a constrained minimum-redundancy covering algorithm. It does not simply buffer the source geometry, and it does not claim a mathematical global optimum. Every delivered polygon is validated after it is written to disk. Version 3.1 runs independent candidate producers concurrently while preserving the v3.0 candidate set, evaluation order, and selected geometry.
 
 ## Core constraints
 
@@ -52,7 +52,7 @@ Point and line inputs are automatically converted to covering polygons. Nearby o
 
 Download the Windows executable:
 
-- [矢量范围规则修改工具3.0.0.exe](release/矢量范围规则修改工具3.0.0.exe)
+- [矢量范围规则修改工具3.1.0.exe](release/矢量范围规则修改工具3.1.0.exe)
 - [SHA-256 checksum](release/SHA256.txt)
 
 No Python installation is required for the packaged executable.
@@ -112,7 +112,7 @@ Headless examples:
 
 ## Validation
 
-The v3.0.0 release passed 34 automated tests, including:
+The v3.1.0 release passed 37 automated tests, including:
 
 - point KML to polygon conversion;
 - line GeoJSON to polygon conversion;
@@ -124,6 +124,8 @@ The v3.0.0 release passed 34 automated tests, including:
 - progress completion only after successful validation.
 
 Representative business geometries produced zero uncovered area in all three primary presets. See [Algorithm details](BACKEND_ALGORITHM.md) for the exact validation logic.
+
+On the six-part reference dataset, v3.1 produced coordinate-for-coordinate identical Shapefiles and QA metrics compared with v3.0. The recorded 5 km and 3 km runs were approximately 28% to 41% faster; actual timing varies with CPU load and storage. See the [performance comparison](docs/PERFORMANCE_v3.1.0.zh-CN.md) for the measured values and equality checks.
 
 ## Repository layout
 

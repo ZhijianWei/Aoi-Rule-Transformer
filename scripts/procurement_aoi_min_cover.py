@@ -6,6 +6,7 @@ import json
 import math
 import sys
 import time
+from concurrent.futures import Executor, Future
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
@@ -541,7 +542,30 @@ def _violation_penalty(
     candidate: Polygon,
     config: ConstraintConfig,
 ) -> float:
-    metrics = _candidate_metrics(candidate, config)
+    # Vertex repair calls this function thousands of times.  The former
+    # implementation built the full candidate metrics (including the costly
+    # caliper width) and then recomputed edges and angles, although the penalty
+    # only uses edges, angles and the effective-corner count.
+    edges = _edge_lengths(candidate)
+    angles = _interior_angles(candidate)
+    effective_corner_count = _effective_corner_count(
+        candidate,
+        config.effective_turn_deg,
+    )
+    return _violation_penalty_from_measurements(
+        edges,
+        angles,
+        effective_corner_count,
+        config,
+    )
+
+
+def _violation_penalty_from_measurements(
+    edges: Sequence[float],
+    angles: Sequence[float],
+    effective_corner_count: int,
+    config: ConstraintConfig,
+) -> float:
     edge_penalty = (
         sum(
             (
@@ -549,7 +573,7 @@ def _violation_penalty(
                 / config.design_edge_m
             )
             ** 2
-            for edge in _edge_lengths(candidate)
+            for edge in edges
         )
         if config.design_edge_m > 0
         else 0.0
@@ -560,11 +584,11 @@ def _violation_penalty(
             / config.design_angle_deg
         )
         ** 2
-        for angle in _interior_angles(candidate)
+        for angle in angles
     )
     corner_penalty = max(
         0,
-        config.minimum_effective_corners - metrics.effective_corner_count,
+        config.minimum_effective_corners - effective_corner_count,
     )
     return edge_penalty + angle_penalty + corner_penalty
 
@@ -1067,12 +1091,39 @@ def _candidate_key(candidate: Polygon) -> tuple[tuple[int, int], ...]:
     )
 
 
+def _materialize_equal_edge_seed_candidates(
+    payload: tuple[BaseGeometry, ConstraintConfig, str],
+) -> list[tuple[str, Polygon]]:
+    source, config, search_level = payload
+    return list(
+        _equal_edge_seed_candidates(
+            source,
+            config,
+            search_level=search_level,
+        )
+    )
+
+
+def _materialize_outer_candidates(
+    payload: tuple[BaseGeometry, ConstraintConfig, str],
+) -> list[tuple[str, Polygon]]:
+    source, config, search_level = payload
+    return list(
+        _simplified_outer_candidates(
+            source,
+            config,
+            search_level=search_level,
+        )
+    )
+
+
 def optimize_cover(
     source: BaseGeometry,
     config: ConstraintConfig,
     *,
     search_level: str,
     lightweight: bool = False,
+    candidate_executor: Executor | None = None,
 ) -> tuple[Polygon, CandidateMetrics, str, SearchStats]:
     stats = SearchStats()
     rectangle_step = 5.0 if search_level == "fast" else 2.0 if search_level == "balanced" else 1.0
@@ -1101,6 +1152,22 @@ def optimize_cover(
     )
     if best_metrics.area_m2 <= lower_bound + 1.0:
         return best, best_metrics, best_method, stats
+
+    equal_edge_future: Future[list[tuple[str, Polygon]]] | None = None
+    outer_future: Future[list[tuple[str, Polygon]]] | None = None
+    if candidate_executor is not None and not lightweight:
+        if (
+            config.min_edge_m > 0
+            and best_metrics.area_m2 > lower_bound * 1.12 + 1_000.0
+        ):
+            equal_edge_future = candidate_executor.submit(
+                _materialize_equal_edge_seed_candidates,
+                (source, config, search_level),
+            )
+        outer_future = candidate_executor.submit(
+            _materialize_outer_candidates,
+            (source, config, search_level),
+        )
 
     seen: set[tuple[tuple[int, int], ...]] = {_candidate_key(rectangle)}
     for method, grid_candidate in _grid_cover_candidates(
@@ -1142,11 +1209,16 @@ def optimize_cover(
         and config.min_edge_m > 0
         and best_metrics.area_m2 > lower_bound * 1.12 + 1_000.0
     ):
-        for method, raw in _equal_edge_seed_candidates(
-            source,
-            config,
-            search_level=search_level,
-        ):
+        equal_edge_candidates = (
+            equal_edge_future.result()
+            if equal_edge_future is not None
+            else _equal_edge_seed_candidates(
+                source,
+                config,
+                search_level=search_level,
+            )
+        )
+        for method, raw in equal_edge_candidates:
             stats.generated += 1
             if raw.area >= best.area * 1.20:
                 continue
@@ -1191,15 +1263,17 @@ def optimize_cover(
                 best_metrics = metrics
                 best_method = method
 
-    outer_candidates = (
-        ()
-        if lightweight
-        else _simplified_outer_candidates(
-            source,
-            config,
-            search_level=search_level,
+    outer_candidates = ()
+    if not lightweight:
+        outer_candidates = (
+            outer_future.result()
+            if outer_future is not None
+            else _simplified_outer_candidates(
+                source,
+                config,
+                search_level=search_level,
+            )
         )
-    )
     for method, raw in outer_candidates:
         stats.generated += 1
         if raw.area >= best.area * 1.20:
@@ -1323,6 +1397,7 @@ def _optimize_group(
     *,
     search_level: str,
     lightweight: bool = False,
+    candidate_executor: Executor | None = None,
 ) -> WorkGroup:
     # Optimise against a deliberately enlarged source, rather than the source
     # boundary itself.  The metre-scale guard is negligible for procurement
@@ -1334,6 +1409,7 @@ def _optimize_group(
         config,
         search_level=search_level,
         lightweight=lightweight,
+        candidate_executor=candidate_executor,
     )
     group.polygon = polygon
     group.metrics = metrics
