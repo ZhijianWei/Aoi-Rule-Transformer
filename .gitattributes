@@ -1,0 +1,11 @@
+*.exe binary
+*.zip binary
+*.png binary
+*.shp binary
+*.shx binary
+*.dbf binary
+
+*.py text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.ps1 text eol=crlf
