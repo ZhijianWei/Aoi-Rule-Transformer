@@ -4,7 +4,7 @@
 
 AOI Rule Transformer is a Windows desktop and Python command-line tool for converting customer-provided point, line, or polygon AOIs into procurement-ready polygons for commercial satellite imagery ordering.
 
-Version **3.1.0** uses a constrained minimum-redundancy covering algorithm. It does not simply buffer the source geometry, and it does not claim a mathematical global optimum. Every delivered polygon is validated after it is written to disk. Version 3.1 runs independent candidate producers concurrently while preserving the v3.0 candidate set, evaluation order, and selected geometry.
+Version **3.2.2** uses a constrained minimum-redundancy covering algorithm. It does not simply buffer the source geometry, and it does not claim a mathematical global optimum. Every delivered polygon is validated after it is written to disk. Touching, edge-sharing, or overlapping polygon parts are a mandatory connected group and are optimized into one output polygon; the optional distance-based merge still requires a real procurement-area saving. The desktop interface fixes the safe daily defaults—automatic compute scheduling, balanced search, economic nearby merging, and geometry repair—so users only choose business rules and output options. Shapefile output names may safely contain additional dots, such as `result_3.2.shp`.
 
 ## Core constraints
 
@@ -31,7 +31,7 @@ A 5 m coverage guard is enabled by default to prevent projection and file round-
 | Extended | 5 km | 5 km | 50 km² |
 | Extended | 8 km | 8 km | 100 km² |
 
-All thresholds, the minimum angle, coverage guard, merge distance, and search depth can also be configured manually. Enter `0` for minimum edge or minimum width to disable that specific constraint.
+All thresholds, the minimum angle, coverage guard, and merge distance can also be configured manually. The desktop app uses balanced search by default; advanced search profiles remain available through the command line. Enter `0` for minimum edge or minimum width to disable that specific constraint.
 
 ## Supported formats
 
@@ -46,13 +46,13 @@ Outputs:
 - Polygon Shapefile
 - Polygon GeoJSON
 
-Point and line inputs are automatically converted to covering polygons. Nearby or intersecting parts are merged only when the merged result reduces the total procurement area.
+Point and line inputs are automatically converted to covering polygons. Touching, edge-sharing, or overlapping polygon parts are always collapsed by transitive connected component into one output polygon, even when optional nearby merging is disabled. Separate parts within the configured distance are merged only when the result reduces total procurement area.
 
 ## Download and run
 
 Download the Windows executable:
 
-- [矢量范围规则修改工具3.1.0.exe](release/矢量范围规则修改工具3.1.0.exe)
+- [矢量范围规则修改工具3.2.2.exe](release/矢量范围规则修改工具3.2.2.exe)
 - [SHA-256 checksum](release/SHA256.txt)
 
 No Python installation is required for the packaged executable.
@@ -65,6 +65,8 @@ No Python installation is required for the packaged executable.
 The prominent progress bar reports reading, per-part optimization, economic merging, writing, strict validation, global coverage validation, and report generation. It reaches 100% only after all post-write checks pass.
 
 Selected checkboxes use the native Windows checkmark indicator.
+
+`MC_*` audit fields are enabled by default. CSV/JSON/PNG report generation is available but disabled by default because the written vector is always strictly validated even when report files are not requested.
 
 ## Output reports and fields
 
@@ -112,7 +114,7 @@ Headless examples:
 
 ## Validation
 
-The v3.1.0 release passed 37 automated tests, including:
+The v3.2.2 release passed 49 automated tests, including:
 
 - point KML to polygon conversion;
 - line GeoJSON to polygon conversion;
@@ -122,10 +124,14 @@ The v3.1.0 release passed 37 automated tests, including:
 - no triangles, holes, or self-intersections;
 - automatic backup when overwriting a Shapefile;
 - progress completion only after successful validation.
+- mandatory transitive fusion of adjacent polygon parts even when optional nearby merging is disabled;
+- preservation of separate outputs when polygons are not adjacent and optional nearby merging is disabled.
+- packaged one-file execution avoids the PyInstaller process-pool deadlock path while preserving the deterministic candidate search.
+- Shapefile output names with additional dots preserve the complete `.shp/.shx/.dbf/.prj/.cpg` sidecar set.
 
 Representative business geometries produced zero uncovered area in all three primary presets. See [Algorithm details](BACKEND_ALGORITHM.md) for the exact validation logic.
 
-On the six-part reference dataset, v3.1 produced coordinate-for-coordinate identical Shapefiles and QA metrics compared with v3.0. The recorded 5 km and 3 km runs were approximately 28% to 41% faster; actual timing varies with CPU load and storage. See the [performance comparison](docs/PERFORMANCE_v3.1.0.zh-CN.md) for the measured values and equality checks.
+The v3.2 adjacency rule was also validated on five dense business Shapefiles with the custom 5 km edge, 5 km width, and 300 km² minimum-area settings. All outputs had zero uncovered area and passed edge, width, area, angle, vertex, hole, and self-intersection checks. The v3.1 performance comparison remains available as historical acceleration evidence; actual timing varies with CPU load and storage. See the [performance comparison](docs/PERFORMANCE_v3.1.0.zh-CN.md).
 
 ## Repository layout
 

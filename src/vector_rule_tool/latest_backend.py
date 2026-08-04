@@ -4,6 +4,7 @@ import json
 import math
 import multiprocessing
 import os
+import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
@@ -50,6 +51,12 @@ def _worker_count(rule: RuleConfig, task_count: int) -> int:
     """Choose a bounded number of independent geometry-search workers."""
 
     if task_count <= 1:
+        return 1
+    # PyInstaller one-file children must unpack and re-enter the frozen EXE.
+    # On dense geometries this has been observed to leave the process pool
+    # waiting indefinitely after the worker becomes idle.  Keep the exact same
+    # deterministic candidate search in-process for packaged releases.
+    if getattr(sys, "frozen", False):
         return 1
     logical_cpus = max(1, os.cpu_count() or 1)
     if rule.maximum_workers > 0:
@@ -328,6 +335,7 @@ def _write_json_report(
         "crs": dataset.crs.to_string(),
         "constraints": {
             "complete_coverage": True,
+            "mandatory_adjacent_polygon_fusion": True,
             "coverage_guard_m": config.coverage_guard_m,
             "minimum_edge_km": config.min_edge_m / 1_000.0,
             "minimum_width_km": config.min_width_m / 1_000.0,
@@ -396,6 +404,23 @@ def process_minimum_cover(
         f"已读取 {len(dataset.features)} 个要素、{input_part_count} 个分片",
     )
 
+    groups = minimum_cover._merge_adjacent_polygon_groups(
+        groups,
+        dataset.crs,
+    )
+    adjacent_merged_count = input_part_count - len(groups)
+    if adjacent_merged_count > 0:
+        _emit(
+            progress,
+            5.0,
+            (
+                f"毗邻面强制融合完成：{input_part_count} 个分片归并为 "
+                f"{len(groups)} 个连通组"
+            ),
+        )
+    else:
+        _emit(progress, 5.0, "未发现需要强制融合的毗邻面")
+
     groups = _optimize_initial_groups(
         groups,
         config,
@@ -404,12 +429,38 @@ def process_minimum_cover(
         progress,
     )
 
-    if rule.merge_nearby and rule.merge_distance_km > 0:
-        _emit(progress, 55.0, "开始经济融合，仅接受能减少采购总面积的合并")
+    economic_merge_enabled = (
+        rule.merge_nearby and rule.merge_distance_km > 0
+    )
+    first_overlap_end = 60.0 if economic_merge_enabled else 84.0
+    _emit(progress, 54.0, "检查规范输出之间的相交，强制合组后整体重优化")
+
+    def first_overlap_progress(
+        current: float,
+        total: int,
+        message: str,
+    ) -> None:
+        ratio = current / total if total else 0.0
+        _emit(
+            progress,
+            54.0 + (first_overlap_end - 54.0) * ratio,
+            message,
+        )
+
+    groups = minimum_cover._merge_overlapping_output_groups(
+        groups,
+        dataset.crs,
+        config,
+        search_level=search_level,
+        progress_hook=first_overlap_progress,
+    )
+
+    if economic_merge_enabled:
+        _emit(progress, 61.0, "开始经济融合，仅接受能减少采购总面积的合并")
 
         def merge_progress(current: int, total: int, message: str) -> None:
             ratio = current / total if total else 0.0
-            _emit(progress, 55.0 + 29.0 * ratio, message)
+            _emit(progress, 61.0 + 18.0 * ratio, message)
 
         groups = minimum_cover._merge_groups_if_economic(
             groups,
@@ -420,6 +471,27 @@ def process_minimum_cover(
             search_level=search_level,
             progress_hook=merge_progress,
             merge_only_small=rule.merge_only_small,
+            maximum_rounds_limit=rule.maximum_fusion_rounds,
+            maximum_candidates_per_round=(
+                rule.maximum_fusion_candidates_per_round
+            ),
+        )
+        _emit(progress, 80.0, "经济融合后再次检查输出相交")
+
+        def final_overlap_progress(
+            current: float,
+            total: int,
+            message: str,
+        ) -> None:
+            ratio = current / total if total else 0.0
+            _emit(progress, 80.0 + 4.0 * ratio, message)
+
+        groups = minimum_cover._merge_overlapping_output_groups(
+            groups,
+            dataset.crs,
+            config,
+            search_level=search_level,
+            progress_hook=final_overlap_progress,
         )
     _emit(progress, 85.0, f"几何优化完成：准备写入 {len(groups)} 个规范面")
 

@@ -7,7 +7,7 @@ $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PythonExe = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
 $PyInstallerExe = Join-Path $ProjectRoot ".venv\Scripts\pyinstaller.exe"
-$Version = "3.1.0"
+$Version = "3.2.2"
 $ExeName = -join (@(0x77E2, 0x91CF, 0x8303, 0x56F4, 0x89C4, 0x5219, 0x4FEE, 0x6539, 0x5DE5, 0x5177) | ForEach-Object { [char]$_ })
 $ExeName = "${ExeName}${Version}"
 $DistDir = Join-Path $ProjectRoot "dist"
@@ -81,32 +81,20 @@ Copy-Item -LiteralPath (Join-Path $ProjectRoot "BACKEND_ALGORITHM.md") -Destinat
 Copy-Item -LiteralPath (Join-Path $ProjectRoot "docs\ALGORITHM.zh-CN.md") -Destination (Join-Path $SourceStage "docs\ALGORITHM.zh-CN.md") -Force
 Compress-Archive -Path (Join-Path $SourceStage "*") -DestinationPath (Join-Path $ReleaseDir "backend_source_v$Version.zip") -Force
 
-$Visualization = Join-Path $ProjectRoot "v30_rule_validation\v30_rule_validation_overview.png"
+$ValidationRoot = Join-Path $ProjectRoot "v322_rule_validation"
+$Visualization = Join-Path $ValidationRoot "v3.2.2_latest_algorithm_validation.png"
 if (Test-Path -LiteralPath $Visualization) {
-    Copy-Item -LiteralPath $Visualization -Destination (Join-Path $ReleaseDir "v30_rule_validation_overview.png") -Force
+    Copy-Item -LiteralPath $Visualization -Destination (Join-Path $ReleaseDir "v3.2.2_latest_algorithm_validation.png") -Force
 }
-$ValidationJson = Join-Path $ProjectRoot "v30_rule_validation\latest_rules_validation.json"
+$ValidationJson = Join-Path $ValidationRoot "latest_rules_validation.json"
 if (Test-Path -LiteralPath $ValidationJson) {
     Copy-Item -LiteralPath $ValidationJson -Destination (Join-Path $ReleaseDir "latest_rules_validation.json") -Force
-}
-$RuleValidationRoot = Join-Path $ProjectRoot "v30_rule_validation"
-$RuleOutputFolders = @(
-    (Join-Path $RuleValidationRoot "5km_25km2"),
-    (Join-Path $RuleValidationRoot "3km_25km2"),
-    (Join-Path $RuleValidationRoot "300km2_only")
-)
-if (-not ($RuleOutputFolders | Where-Object { -not (Test-Path -LiteralPath $_) })) {
-    Compress-Archive `
-        -Path $RuleOutputFolders `
-        -DestinationPath (Join-Path $ReleaseDir "rule_test_outputs.zip") `
-        -Force
 }
 $HashTargets = @(
     "$ExeName.exe",
     "backend_source_v$Version.zip",
     "latest_rules_validation.json",
-    "v30_rule_validation_overview.png",
-    "rule_test_outputs.zip"
+    "v3.2.2_latest_algorithm_validation.png"
 )
 $HashLines = foreach ($TargetName in $HashTargets) {
     $TargetPath = Join-Path $ReleaseDir $TargetName

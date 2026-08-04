@@ -21,7 +21,18 @@ from vector_rule_tool.engine import (
     analyze_vector,
     process_vector,
 )
-from vector_rule_tool.gui import _OverallProgressTracker
+from vector_rule_tool.gui import (
+    DEFAULT_ADD_AUDIT_FIELDS,
+    DEFAULT_MERGE_NEARBY,
+    DEFAULT_MERGE_ONLY_SMALL,
+    DEFAULT_OPTIMIZATION_LABEL,
+    DEFAULT_PERFORMANCE_LABEL,
+    DEFAULT_REPAIR_INVALID,
+    DEFAULT_WRITE_REPORT,
+    OPTIMIZATION_PROFILES,
+    PERFORMANCE_WORKERS,
+    _OverallProgressTracker,
+)
 from vector_rule_tool.models import (
     MODE_RECTANGLE,
     MODE_SQUARE,
@@ -65,6 +76,21 @@ def write_test_point_shapefile(path: Path, points: list[Point]) -> None:
 
 
 class GeometryRuleTests(unittest.TestCase):
+    def test_simplified_gui_uses_safe_procurement_defaults(self) -> None:
+        self.assertEqual(
+            PERFORMANCE_WORKERS[DEFAULT_PERFORMANCE_LABEL],
+            0,
+        )
+        self.assertEqual(
+            OPTIMIZATION_PROFILES[DEFAULT_OPTIMIZATION_LABEL],
+            OPTIMIZATION_PROFILE_BALANCED,
+        )
+        self.assertTrue(DEFAULT_MERGE_NEARBY)
+        self.assertFalse(DEFAULT_MERGE_ONLY_SMALL)
+        self.assertTrue(DEFAULT_REPAIR_INVALID)
+        self.assertTrue(DEFAULT_ADD_AUDIT_FIELDS)
+        self.assertFalse(DEFAULT_WRITE_REPORT)
+
     def test_optimization_profiles_reduce_search_without_relaxing_rules(
         self,
     ) -> None:
@@ -508,6 +534,25 @@ class VectorIOTests(unittest.TestCase):
             self.assertIn("VR_EDIT", record)
             self.assertGreaterEqual(float(record["VR_A_KM2"]), 25)
             self.assertGreater(float(record["VR_ADD_KM2"]), 0)
+
+    def test_shapefile_output_name_may_contain_additional_dots(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "source.shp"
+            output = root / "自定义结果_3.2.shp"
+            write_test_shapefile(source, [box(0, 0, 1000, 1000)])
+
+            result = process_vector(
+                source,
+                output,
+                RuleConfig(5, 25),
+                write_report=False,
+            )
+
+            self.assertEqual(result.output_path, output)
+            for suffix in (".shp", ".shx", ".dbf", ".prj", ".cpg"):
+                expected = output.with_name(output.stem + suffix)
+                self.assertTrue(expected.exists(), expected)
 
     def test_overwrite_creates_complete_backup(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

@@ -362,8 +362,14 @@ def _write_shapefile_transaction(dataset: VectorDataset, target: Path) -> tuple[
             writer.shape(mapping(geometry))
             writer.record(*(feature.properties.get(name) for name in field_names))
         writer.close()
-        temp_target.with_suffix(".prj").write_text(dataset.crs_text, encoding="utf-8")
-        temp_target.with_suffix(".cpg").write_text("UTF-8", encoding="ascii")
+        _shapefile_sidecar(temp_target, ".prj").write_text(
+            dataset.crs_text,
+            encoding="utf-8",
+        )
+        _shapefile_sidecar(temp_target, ".cpg").write_text(
+            "UTF-8",
+            encoding="ascii",
+        )
 
         check = shapefile.Reader(str(temp_target), encoding="utf-8")
         try:
@@ -471,26 +477,27 @@ def _orient_for_shapefile(geometry: Any) -> Polygon | MultiPolygon:
     raise VectorIOError(f"输出几何不是面: {geometry.geom_type}")
 
 
+def _shapefile_sidecar(shp_path: Path, suffix: str) -> Path:
+    """Return a sidecar path without treating dots in the stem as suffixes."""
+
+    return shp_path.with_name(shp_path.stem + suffix)
+
+
 def _sidecar_paths(shp_path: Path) -> list[Path]:
-    base = shp_path.with_suffix("")
-    paths: list[Path] = []
-    for suffix in SHAPEFILE_SIDECARS:
-        if suffix == ".shp.xml":
-            paths.append(base.with_name(base.name + ".shp.xml"))
-        else:
-            paths.append(base.with_suffix(suffix))
-    return paths
+    return [
+        _shapefile_sidecar(shp_path, suffix)
+        for suffix in SHAPEFILE_SIDECARS
+    ]
 
 
 def _logical_suffix(path: Path, shp_path: Path) -> str:
-    base_name = shp_path.with_suffix("").name
+    base_name = shp_path.stem
     return path.name[len(base_name) :].lower()
 
 
 def _target_for_staged(staged: Path, staged_shp: Path, target_shp: Path) -> Path:
     suffix = _logical_suffix(staged, staged_shp)
-    base = target_shp.with_suffix("")
-    return base.with_name(base.name + suffix)
+    return _shapefile_sidecar(target_shp, suffix)
 
 
 def _create_backup_dir(target: Path) -> Path:

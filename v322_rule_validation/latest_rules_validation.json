@@ -1,0 +1,170 @@
+[
+  {
+    "name": "300km2_only",
+    "input_parts": 6,
+    "output_features": 6,
+    "source_groups": [
+      [
+        "1"
+      ],
+      [
+        "2"
+      ],
+      [
+        "3"
+      ],
+      [
+        "4"
+      ],
+      [
+        "5"
+      ],
+      [
+        "6"
+      ]
+    ],
+    "required_area_km2": 300.0,
+    "required_edge_km": 0.0,
+    "required_width_km": 0.0,
+    "required_angle_deg": 60.0,
+    "source_area_km2": 2634.7967861474226,
+    "output_area_km2": 4142.548504129486,
+    "added_area_km2": 1507.7517179820634,
+    "minimum_area_km2": 300.00009999995495,
+    "minimum_edge_km": 3.1144396607738263,
+    "minimum_width_km": 13.846225226524751,
+    "minimum_angle_deg": 75.36892319487751,
+    "minimum_vertices": 4,
+    "minimum_effective_corners": 4,
+    "uncovered_measure": 0.0,
+    "uncovered_unit": "m2",
+    "elapsed_seconds": 1.6803880000370555,
+    "passed": true
+  },
+  {
+    "name": "3km_25km2",
+    "input_parts": 6,
+    "output_features": 6,
+    "source_groups": [
+      [
+        "1"
+      ],
+      [
+        "2"
+      ],
+      [
+        "3"
+      ],
+      [
+        "4"
+      ],
+      [
+        "5"
+      ],
+      [
+        "6"
+      ]
+    ],
+    "required_area_km2": 25.0,
+    "required_edge_km": 3.0,
+    "required_width_km": 3.0,
+    "required_angle_deg": 60.0,
+    "source_area_km2": 2634.7967861474226,
+    "output_area_km2": 2956.273011432097,
+    "added_area_km2": 321.47622528467446,
+    "minimum_area_km2": 25.000099999999616,
+    "minimum_edge_km": 3.010740644005971,
+    "minimum_width_km": 5.000009999989765,
+    "minimum_angle_deg": 62.564388779582316,
+    "minimum_vertices": 4,
+    "minimum_effective_corners": 4,
+    "uncovered_measure": 0.0,
+    "uncovered_unit": "m2",
+    "elapsed_seconds": 27.91237450001063,
+    "passed": true
+  },
+  {
+    "name": "5km_25km2",
+    "input_parts": 6,
+    "output_features": 6,
+    "source_groups": [
+      [
+        "1"
+      ],
+      [
+        "2"
+      ],
+      [
+        "3"
+      ],
+      [
+        "4"
+      ],
+      [
+        "5"
+      ],
+      [
+        "6"
+      ]
+    ],
+    "required_area_km2": 25.0,
+    "required_edge_km": 5.0,
+    "required_width_km": 5.0,
+    "required_angle_deg": 60.0,
+    "source_area_km2": 2634.7967861474226,
+    "output_area_km2": 3142.780022857347,
+    "added_area_km2": 507.9832367099243,
+    "minimum_area_km2": 25.002000039992645,
+    "minimum_edge_km": 5.000199999998753,
+    "minimum_width_km": 5.000199999998964,
+    "minimum_angle_deg": 67.97486815415081,
+    "minimum_vertices": 4,
+    "minimum_effective_corners": 4,
+    "uncovered_measure": 0.0,
+    "uncovered_unit": "m2",
+    "elapsed_seconds": 20.333090500032995,
+    "passed": true
+  },
+  {
+    "name": "5km_300km2",
+    "input_parts": 6,
+    "output_features": 6,
+    "source_groups": [
+      [
+        "1"
+      ],
+      [
+        "2"
+      ],
+      [
+        "3"
+      ],
+      [
+        "4"
+      ],
+      [
+        "5"
+      ],
+      [
+        "6"
+      ]
+    ],
+    "required_area_km2": 300.0,
+    "required_edge_km": 5.0,
+    "required_width_km": 5.0,
+    "required_angle_deg": 60.0,
+    "source_area_km2": 2634.7967861474226,
+    "output_area_km2": 4267.363154765335,
+    "added_area_km2": 1632.5663686179123,
+    "minimum_area_km2": 300.00009999995495,
+    "minimum_edge_km": 5.025793839209458,
+    "minimum_width_km": 13.846225226524751,
+    "minimum_angle_deg": 67.97486815415081,
+    "minimum_vertices": 4,
+    "minimum_effective_corners": 4,
+    "uncovered_measure": 0.0,
+    "uncovered_unit": "m2",
+    "elapsed_seconds": 16.06455010001082,
+    "passed": true
+  }
+]

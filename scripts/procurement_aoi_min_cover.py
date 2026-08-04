@@ -476,10 +476,21 @@ def _covering_rectangle(
     width = max(maximum_x - minimum_x, config.design_edge_m, config.design_width_m)
     height = max(maximum_y - minimum_y, config.design_edge_m, config.design_width_m)
     if width * height < config.design_area_m2:
-        if width <= height:
-            width = config.design_area_m2 / height
+        square_side = math.sqrt(config.design_area_m2)
+        if width <= square_side and height <= square_side:
+            # Among all rectangles with the same required area, a square has
+            # the shortest possible maximum edge and the lowest aspect ratio.
+            # This prevents a tiny source from becoming a compliant but
+            # commercially unreasonable 5 km x 60 km strip at 300 km2.
+            width = square_side
+            height = square_side
+        elif width > square_side:
+            # The source itself forces the long X dimension.  Keep its extent
+            # and add only the Y dimension required for the area floor; a hard
+            # aspect-ratio cap here would increase procurement area.
+            height = max(height, config.design_area_m2 / width)
         else:
-            height = config.design_area_m2 / width
+            width = max(width, config.design_area_m2 / height)
     centre_x = (minimum_x + maximum_x) / 2.0
     centre_y = (minimum_y + maximum_y) / 2.0
     # If a dimension was enlarged, keep the original projected extent centred.
@@ -808,6 +819,169 @@ def _uniform_scale_shrink(
     return current
 
 
+def _vertex_count(geometry: BaseGeometry) -> int:
+    if isinstance(geometry, Polygon):
+        return len(geometry.exterior.coords) - 1
+    if isinstance(geometry, MultiPolygon):
+        return sum(
+            len(part.exterior.coords) - 1
+            for part in geometry.geoms
+        )
+    if isinstance(geometry, LineString):
+        return len(geometry.coords)
+    if isinstance(geometry, MultiLineString):
+        return sum(len(part.coords) for part in geometry.geoms)
+    return 1
+
+
+def _bounded_search_source(
+    source: BaseGeometry,
+    config: ConstraintConfig,
+    *,
+    maximum_vertices: int = 1_600,
+) -> BaseGeometry:
+    """Return a lightweight outer proxy for dense candidate generation.
+
+    The proxy is used only to manufacture candidates.  Every candidate is
+    still checked and locally shrunk against ``source`` itself, so reducing
+    search complexity cannot create an uncovered output.
+    """
+    if not isinstance(source, (Polygon, MultiPolygon)) or _vertex_count(source) <= maximum_vertices:
+        return source
+
+    scale = config.candidate_scale_m
+    tolerances = tuple(
+        max(1.0, scale * factor)
+        for factor in (0.001, 0.002, 0.004, 0.008, 0.016, 0.032, 0.064)
+    )
+    for tolerance in tolerances:
+        simplified = source.simplify(
+            tolerance,
+            preserve_topology=True,
+        )
+        if simplified.is_empty or not isinstance(
+            simplified,
+            (Polygon, MultiPolygon),
+        ):
+            continue
+        if _vertex_count(simplified) > maximum_vertices:
+            continue
+        for margin_factor in (1.001, 1.05, 1.15, 1.35):
+            proxy = simplified.buffer(
+                tolerance * margin_factor + config.coverage_tolerance_m,
+                quad_segs=1,
+                join_style="mitre",
+                mitre_limit=2.0,
+            )
+            if proxy.is_empty or not isinstance(
+                proxy,
+                (Polygon, MultiPolygon),
+            ):
+                continue
+            if _vertex_count(proxy) > maximum_vertices:
+                continue
+            if _covers(proxy, source, config.coverage_tolerance_m):
+                return proxy
+    return source
+
+
+def _minimum_requirement_buffer(
+    source: BaseGeometry,
+    config: ConstraintConfig,
+) -> Polygon | None:
+    """Find a near-minimum round buffer meeting the area and width floors.
+
+    The former implementation always performed 48 binary-search buffers after
+    as many as 40 growth buffers.  Dense municipal boundaries made each buffer
+    expensive and the sub-millimetre margin precision had no procurement
+    benefit.  An analytic area estimate plus an adaptive metre-scale stopping
+    rule preserves a feasible high-side result with far fewer operations.
+    """
+    source_width = _minimum_caliper_width(source)
+    width_margin = max(
+        0.0,
+        (config.design_width_m - source_width) / 2.0,
+    )
+
+    if (
+        isinstance(source, Polygon)
+        and source.area >= config.design_area_m2
+        and source_width >= config.design_width_m
+    ):
+        return _single_polygon(
+            source.buffer(
+                config.coverage_tolerance_m,
+                quad_segs=1,
+                join_style="round",
+            )
+        )
+
+    missing_area = max(0.0, config.design_area_m2 - source.area)
+    if isinstance(source, Polygon):
+        linear_coefficient = source.length
+    elif isinstance(source, LineString):
+        linear_coefficient = 2.0 * source.length
+    else:
+        linear_coefficient = 0.0
+    if missing_area > 0:
+        discriminant = (
+            linear_coefficient * linear_coefficient
+            + 4.0 * math.pi * missing_area
+        )
+        area_margin = (
+            math.sqrt(discriminant) - linear_coefficient
+        ) / (2.0 * math.pi)
+    else:
+        area_margin = 0.0
+
+    low = 0.0
+    high = max(1.0, width_margin, area_margin)
+
+    def buffered(margin: float) -> Polygon | None:
+        return _single_polygon(
+            source.buffer(
+                margin,
+                quad_segs=4,
+                join_style="round",
+            )
+        )
+
+    trial = buffered(high)
+    for _ in range(20):
+        if (
+            trial is not None
+            and trial.area >= config.design_area_m2
+            and _minimum_caliper_width(trial) >= config.design_width_m
+        ):
+            break
+        low = high
+        high = high * 1.6 + 1.0
+        trial = buffered(high)
+    else:
+        return None
+
+    precision_m = 0.25
+    maximum_rounds = min(
+        24,
+        max(1, math.ceil(math.log2(max(1.0, (high - low) / precision_m))) + 1),
+    )
+    for _ in range(maximum_rounds):
+        if high - low <= precision_m:
+            break
+        middle = (low + high) / 2.0
+        middle_trial = buffered(middle)
+        if (
+            middle_trial is not None
+            and middle_trial.area >= config.design_area_m2
+            and _minimum_caliper_width(middle_trial) >= config.design_width_m
+        ):
+            high = middle
+            trial = middle_trial
+        else:
+            low = middle
+    return buffered(high + config.coverage_tolerance_m)
+
+
 def _simplified_outer_candidates(
     source: BaseGeometry,
     config: ConstraintConfig,
@@ -827,48 +1001,7 @@ def _simplified_outer_candidates(
 
     source_width = _minimum_caliper_width(source)
     width_margin = max(0.0, (config.design_width_m - source_width) / 2.0)
-    low = 0.0
-    high = max(1.0, width_margin)
-    for _ in range(40):
-        trial = _single_polygon(
-            source.buffer(
-                high,
-                quad_segs=4,
-                join_style="round",
-            )
-        )
-        if (
-            trial is not None
-            and trial.area >= config.design_area_m2
-            and _minimum_caliper_width(trial) >= config.design_width_m
-        ):
-            break
-        high *= 2.0
-    for _ in range(48):
-        middle = (low + high) / 2.0
-        trial = _single_polygon(
-            source.buffer(
-                middle,
-                quad_segs=4,
-                join_style="round",
-            )
-        )
-        if (
-            trial is not None
-            and trial.area >= config.design_area_m2
-            and _minimum_caliper_width(trial) >= config.design_width_m
-        ):
-            high = middle
-        else:
-            low = middle
-    base_margin = high + config.coverage_tolerance_m
-    base = _single_polygon(
-        source.buffer(
-            base_margin,
-            quad_segs=4,
-            join_style="round",
-        )
-    )
+    base = _minimum_requirement_buffer(source, config)
     if base is not None:
         yield ("minimum-requirement-buffer", base)
         resampled = _tight_resampled_candidates(
@@ -1126,6 +1259,7 @@ def optimize_cover(
     candidate_executor: Executor | None = None,
 ) -> tuple[Polygon, CandidateMetrics, str, SearchStats]:
     stats = SearchStats()
+    search_source = _bounded_search_source(source, config)
     rectangle_step = 5.0 if search_level == "fast" else 2.0 if search_level == "balanced" else 1.0
     rectangle, rectangle_metrics = _best_rectangle(
         source,
@@ -1162,16 +1296,16 @@ def optimize_cover(
         ):
             equal_edge_future = candidate_executor.submit(
                 _materialize_equal_edge_seed_candidates,
-                (source, config, search_level),
+                (search_source, config, search_level),
             )
         outer_future = candidate_executor.submit(
             _materialize_outer_candidates,
-            (source, config, search_level),
+            (search_source, config, search_level),
         )
 
     seen: set[tuple[tuple[int, int], ...]] = {_candidate_key(rectangle)}
     for method, grid_candidate in _grid_cover_candidates(
-        source,
+        search_source,
         config,
         search_level=search_level,
     ):
@@ -1203,6 +1337,8 @@ def optimize_cover(
             best = grid_candidate
             best_metrics = metrics
             best_method = method
+            if best_metrics.area_m2 <= lower_bound + 1.0:
+                return best, best_metrics, best_method, stats
 
     if (
         not lightweight
@@ -1213,7 +1349,7 @@ def optimize_cover(
             equal_edge_future.result()
             if equal_edge_future is not None
             else _equal_edge_seed_candidates(
-                source,
+                search_source,
                 config,
                 search_level=search_level,
             )
@@ -1262,6 +1398,8 @@ def optimize_cover(
                 best = repaired
                 best_metrics = metrics
                 best_method = method
+                if best_metrics.area_m2 <= lower_bound + 1.0:
+                    return best, best_metrics, best_method, stats
 
     outer_candidates = ()
     if not lightweight:
@@ -1269,7 +1407,7 @@ def optimize_cover(
             outer_future.result()
             if outer_future is not None
             else _simplified_outer_candidates(
-                source,
+                search_source,
                 config,
                 search_level=search_level,
             )
@@ -1321,6 +1459,8 @@ def optimize_cover(
                 best = repaired
                 best_metrics = metrics
                 best_method = variant_method
+                if best_metrics.area_m2 <= lower_bound + 1.0:
+                    return best, best_metrics, best_method, stats
 
     best = _uniform_scale_shrink(best, source, config)
     best = _greedy_remove_redundant_vertices(best, source, config)
@@ -1373,6 +1513,123 @@ def _build_initial_groups(
     return groups
 
 
+def _merge_adjacent_polygon_groups(
+    groups: Sequence[WorkGroup],
+    source_crs,
+) -> list[WorkGroup]:
+    """Collapse every touching/overlapping polygon component into one group.
+
+    This is a procurement grouping rule, not an economic merge.  Therefore it
+    deliberately ignores the optional nearby-merge switch, area-saving test,
+    group-size cap, and fusion-round cap.  Point and line inputs retain their
+    independent semantics and can still participate in the later optional
+    nearby merge.
+    """
+
+    if len(groups) < 2:
+        return list(groups)
+
+    parent = list(range(len(groups)))
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    def union(first: int, second: int) -> None:
+        first_root = find(first)
+        second_root = find(second)
+        if first_root != second_root:
+            parent[second_root] = first_root
+
+    polygon_indices = [
+        index
+        for index, group in enumerate(groups)
+        if isinstance(group.source_original, (Polygon, MultiPolygon))
+    ]
+    # Sweep on X bounds before the exact topology test.  This keeps dense SHP
+    # datasets from paying an O(n^2) geometry-predicate cost while preserving
+    # exact intersects/touches semantics (zero gap only).
+    ordered = sorted(
+        polygon_indices,
+        key=lambda index: (
+            groups[index].source_original.bounds[0],
+            groups[index].source_original.bounds[1],
+            index,
+        ),
+    )
+    active: list[int] = []
+    for current_index in ordered:
+        current = groups[current_index].source_original
+        current_min_x, current_min_y, _, current_max_y = current.bounds
+        active = [
+            candidate_index
+            for candidate_index in active
+            if groups[candidate_index].source_original.bounds[2]
+            >= current_min_x
+        ]
+        for candidate_index in active:
+            candidate = groups[candidate_index].source_original
+            _, candidate_min_y, _, candidate_max_y = candidate.bounds
+            if candidate_max_y < current_min_y or candidate_min_y > current_max_y:
+                continue
+            if candidate.intersects(current):
+                union(candidate_index, current_index)
+        active.append(current_index)
+
+    members_by_root: dict[int, list[int]] = {}
+    for index in range(len(groups)):
+        members_by_root.setdefault(find(index), []).append(index)
+
+    merged_groups: list[tuple[int, WorkGroup]] = []
+    for member_indices in members_by_root.values():
+        first_index = min(member_indices)
+        if len(member_indices) == 1:
+            merged_groups.append((first_index, groups[first_index]))
+            continue
+
+        members = [groups[index] for index in sorted(member_indices)]
+        source_original = unary_union(
+            [member.source_original for member in members]
+        )
+        projector = _LocalProjector(source_crs, source_original)
+        source = unary_union(
+            [
+                projector.to_metric(member.source_original)
+                for member in members
+            ]
+        )
+        merged_groups.append(
+            (
+                first_index,
+                WorkGroup(
+                    source=source,
+                    source_original=source_original,
+                    projector=projector,
+                    source_indices=sorted(
+                        {
+                            source_index
+                            for member in members
+                            for source_index in member.source_indices
+                        }
+                    ),
+                    source_labels=[
+                        source_label
+                        for member in members
+                        for source_label in member.source_labels
+                    ],
+                    properties=dict(members[0].properties),
+                ),
+            )
+        )
+
+    return [
+        group
+        for _, group in sorted(merged_groups, key=lambda item: item[0])
+    ]
+
+
 def _required_cover_source(
     source: BaseGeometry,
     config: ConstraintConfig,
@@ -1418,6 +1675,166 @@ def _optimize_group(
     return group
 
 
+def _merge_overlapping_output_groups(
+    groups: Sequence[WorkGroup],
+    source_crs,
+    config: ConstraintConfig,
+    *,
+    search_level: str,
+    progress_hook: Callable[[float, int, str], None] | None = None,
+) -> list[WorkGroup]:
+    """Re-optimise intersecting normalized outputs as one mandatory group.
+
+    Source adjacency alone is insufficient when a minimum-area expansion turns
+    nearby tiny fragments into overlapping procurement polygons.  The overlap
+    is therefore treated as a hard grouping rule: merge the original sources,
+    discard the provisional output boundaries, and optimise one new polygon.
+    Repeating to a fixed point handles an enlarged merged result that reaches a
+    third output in the next round.
+    """
+
+    current_groups = list(groups)
+    maximum_rounds = max(1, len(current_groups) - 1)
+    round_number = 0
+    while len(current_groups) > 1:
+        round_number += 1
+        output_original: list[Polygon] = []
+        for group in current_groups:
+            assert group.polygon is not None
+            candidate = _single_polygon(
+                group.projector.from_metric(group.polygon)
+            )
+            if candidate is None:
+                raise RuntimeError(
+                    "Normalized output is not a simple polygon before overlap grouping"
+                )
+            output_original.append(candidate)
+
+        parent = list(range(len(current_groups)))
+
+        def find(index: int) -> int:
+            while parent[index] != index:
+                parent[index] = parent[parent[index]]
+                index = parent[index]
+            return index
+
+        def union(first: int, second: int) -> None:
+            first_root = find(first)
+            second_root = find(second)
+            if first_root != second_root:
+                parent[second_root] = first_root
+
+        ordered = sorted(
+            range(len(current_groups)),
+            key=lambda index: (
+                output_original[index].bounds[0],
+                output_original[index].bounds[1],
+                index,
+            ),
+        )
+        active: list[int] = []
+        for current_index in ordered:
+            current = output_original[current_index]
+            current_min_x, current_min_y, _, current_max_y = current.bounds
+            active = [
+                candidate_index
+                for candidate_index in active
+                if output_original[candidate_index].bounds[2]
+                >= current_min_x
+            ]
+            for candidate_index in active:
+                candidate = output_original[candidate_index]
+                _, candidate_min_y, _, candidate_max_y = candidate.bounds
+                if (
+                    candidate_max_y < current_min_y
+                    or candidate_min_y > current_max_y
+                ):
+                    continue
+                if candidate.intersects(current):
+                    union(candidate_index, current_index)
+            active.append(current_index)
+
+        components: dict[int, list[int]] = {}
+        for index in range(len(current_groups)):
+            components.setdefault(find(index), []).append(index)
+        if all(len(indices) == 1 for indices in components.values()):
+            return current_groups
+
+        if progress_hook is not None:
+            progress_hook(
+                min(round_number - 1, maximum_rounds),
+                maximum_rounds,
+                (
+                    f"输出相交强制融合第 {round_number} 轮："
+                    f"{len(current_groups)} 个面归并为 {len(components)} 组"
+                ),
+            )
+
+        next_groups: list[tuple[int, WorkGroup]] = []
+        for member_indices in components.values():
+            first_index = min(member_indices)
+            if len(member_indices) == 1:
+                next_groups.append(
+                    (first_index, current_groups[first_index])
+                )
+                continue
+
+            members = [
+                current_groups[index]
+                for index in sorted(member_indices)
+            ]
+            source_original = unary_union(
+                [member.source_original for member in members]
+            )
+            projector = _LocalProjector(source_crs, source_original)
+            merged = WorkGroup(
+                source=unary_union(
+                    [
+                        projector.to_metric(member.source_original)
+                        for member in members
+                    ]
+                ),
+                source_original=source_original,
+                projector=projector,
+                source_indices=sorted(
+                    {
+                        source_index
+                        for member in members
+                        for source_index in member.source_indices
+                    }
+                ),
+                source_labels=[
+                    source_label
+                    for member in members
+                    for source_label in member.source_labels
+                ],
+                properties=dict(members[0].properties),
+            )
+            _optimize_group(
+                merged,
+                config,
+                search_level=search_level,
+            )
+            merged.method = f"output-overlap-group+{merged.method}"
+            next_groups.append((first_index, merged))
+
+        current_groups = [
+            group
+            for _, group in sorted(next_groups, key=lambda item: item[0])
+        ]
+        if progress_hook is not None:
+            progress_hook(
+                min(round_number, maximum_rounds),
+                maximum_rounds,
+                (
+                    f"输出相交强制融合第 {round_number} 轮完成："
+                    f"剩余 {len(current_groups)} 个面"
+                ),
+            )
+
+    return current_groups
+
+
 def _merge_groups_if_economic(
     groups: list[WorkGroup],
     source_crs,
@@ -1426,22 +1843,57 @@ def _merge_groups_if_economic(
     merge_distance_m: float,
     maximum_group_parts: int,
     search_level: str,
-    progress_hook: Callable[[int, int, str], None] | None = None,
+    progress_hook: Callable[[float, int, str], None] | None = None,
     merge_only_small: bool = False,
+    maximum_rounds_limit: int = 0,
+    maximum_candidates_per_round: int = 0,
 ) -> list[WorkGroup]:
     if merge_distance_m <= 0:
         return groups
     maximum_rounds = max(1, len(groups) - 1)
+    if maximum_rounds_limit > 0:
+        maximum_rounds = min(maximum_rounds, maximum_rounds_limit)
     round_number = 0
     while True:
         round_number += 1
+        if round_number > maximum_rounds:
+            return groups
         if progress_hook is not None:
             progress_hook(
                 min(round_number - 1, maximum_rounds),
                 maximum_rounds,
                 f"经济融合第 {round_number} 轮：检查 {len(groups)} 个候选面",
             )
-        options: list[tuple[float, int, int, WorkGroup]] = []
+        # Project every group once for inexpensive conservative distance
+        # screening.  The former pair loop reprojected and unioned the full
+        # multi-thousand-node geometries before it knew whether a pair was
+        # within the fusion distance, which dominated dense city datasets.
+        screen_projector = _LocalProjector(
+            source_crs,
+            groups[0].source_original,
+        )
+        screen_tolerance = max(
+            25.0,
+            min(100.0, config.candidate_scale_m * 0.01),
+        )
+        screen_sources = [
+            screen_projector.to_metric(group.source_original)
+            for group in groups
+        ]
+        screen_simplified = [
+            geometry.simplify(
+                screen_tolerance,
+                preserve_topology=True,
+            )
+            for geometry in screen_sources
+        ]
+        screen_limit = (
+            merge_distance_m + 2.0 * screen_tolerance + 50.0
+        )
+
+        pair_tests: list[
+            tuple[float, int, int, WorkGroup, float]
+        ] = []
         for first_index, first in enumerate(groups):
             assert first.metrics is not None
             for second_index in range(first_index + 1, len(groups)):
@@ -1458,6 +1910,27 @@ def _merge_groups_if_economic(
                     and second.source.area + 0.01 >= config.min_area_m2
                 ):
                     continue
+                first_bounds = screen_sources[first_index].bounds
+                second_bounds = screen_sources[second_index].bounds
+                delta_x = max(
+                    first_bounds[0] - second_bounds[2],
+                    second_bounds[0] - first_bounds[2],
+                    0.0,
+                )
+                delta_y = max(
+                    first_bounds[1] - second_bounds[3],
+                    second_bounds[1] - first_bounds[3],
+                    0.0,
+                )
+                if math.hypot(delta_x, delta_y) > screen_limit:
+                    continue
+                if (
+                    screen_simplified[first_index].distance(
+                        screen_simplified[second_index]
+                    )
+                    > screen_limit
+                ):
+                    continue
                 pair_original = unary_union(
                     [first.source_original, second.source_original]
                 )
@@ -1467,9 +1940,14 @@ def _merge_groups_if_economic(
                 if first_in_pair.distance(second_in_pair) > merge_distance_m:
                     continue
                 source = unary_union([first_in_pair, second_in_pair])
-                theoretical_floor = max(config.min_area_m2, source.area)
                 current_area = first.metrics.area_m2 + second.metrics.area_m2
-                if theoretical_floor >= current_area - 1_000.0:
+                theoretical_floor = max(
+                    config.design_area_m2,
+                    config.design_edge_m * config.design_width_m,
+                    source.area,
+                )
+                maximum_possible_saving = current_area - theoretical_floor
+                if maximum_possible_saving <= 1_000.0:
                     continue
                 merged = WorkGroup(
                     source=source,
@@ -1481,30 +1959,106 @@ def _merge_groups_if_economic(
                     source_labels=first.source_labels + second.source_labels,
                     properties=dict(first.properties),
                 )
-                # Pair tests use the fast candidate search. The winning merge
-                # is re-optimised at the requested level before acceptance.
-                merged = _optimize_group(
-                    merged,
-                    config,
-                    search_level="fast",
-                    lightweight=True,
+                pair_tests.append(
+                    (
+                        maximum_possible_saving,
+                        first_index,
+                        second_index,
+                        merged,
+                        current_area,
+                    )
                 )
-                assert merged.metrics is not None
-                saving = current_area - merged.metrics.area_m2
-                if saving > 1_000.0:
-                    options.append((saving, first_index, second_index, merged))
-        if not options:
+        if not pair_tests:
             return groups
-        _, first_index, second_index, merged = max(
-            options,
-            key=lambda item: item[0],
-        )
-        merged = _optimize_group(
+        if (
+            maximum_candidates_per_round > 0
+            and len(pair_tests) > maximum_candidates_per_round
+        ):
+            selected_indices = set(
+                sorted(
+                    range(len(pair_tests)),
+                    key=lambda index: (-pair_tests[index][0], index),
+                )[:maximum_candidates_per_round]
+            )
+            pair_tests = [
+                item
+                for index, item in enumerate(pair_tests)
+                if index in selected_indices
+            ]
+
+        # Exact branch-and-bound in the original pair order.  Once the best
+        # realised saving reaches every remaining pair's mathematical upper
+        # bound, no later optimisation can change the selected merge.  This is
+        # particularly effective for a 300 km2 floor, where many close pairs
+        # immediately attain that floor.
+        suffix_maximum = [0.0] * (len(pair_tests) + 1)
+        for index in range(len(pair_tests) - 1, -1, -1):
+            suffix_maximum[index] = max(
+                pair_tests[index][0],
+                suffix_maximum[index + 1],
+            )
+        best_option: tuple[float, int, int, WorkGroup] | None = None
+        for index, (
+            _maximum_possible_saving,
+            first_index,
+            second_index,
             merged,
-            config,
-            search_level=search_level,
-        )
+            current_area,
+        ) in enumerate(pair_tests):
+            if progress_hook is not None:
+                progress_hook(
+                    (round_number - 1)
+                    + (index + 1) / (len(pair_tests) + 1),
+                    maximum_rounds,
+                    (
+                        f"经济融合第 {round_number} 轮："
+                        f"试算 {index + 1}/{len(pair_tests)}"
+                    ),
+                )
+            # Pair tests use the fast candidate search. The winning merge is
+            # re-optimised at the requested level before acceptance.
+            merged = _optimize_group(
+                merged,
+                config,
+                search_level="fast",
+                lightweight=True,
+            )
+            assert merged.metrics is not None
+            saving = current_area - merged.metrics.area_m2
+            if saving > 1_000.0 and (
+                best_option is None or saving > best_option[0]
+            ):
+                best_option = (
+                    saving,
+                    first_index,
+                    second_index,
+                    merged,
+                )
+            if (
+                best_option is not None
+                and best_option[0] >= suffix_maximum[index + 1]
+            ):
+                break
+        if best_option is None:
+            return groups
+        _, first_index, second_index, merged = best_option
         assert merged.metrics is not None
+        required_merged_source = _required_cover_source(
+            merged.source,
+            config,
+        )
+        merged_lower_bound = max(
+            required_merged_source.area,
+            config.design_area_m2,
+            config.design_edge_m * config.design_width_m,
+        )
+        if merged.metrics.area_m2 > merged_lower_bound + 1.0:
+            merged = _optimize_group(
+                merged,
+                config,
+                search_level=search_level,
+            )
+            assert merged.metrics is not None
         current_area = (
             groups[first_index].metrics.area_m2
             + groups[second_index].metrics.area_m2

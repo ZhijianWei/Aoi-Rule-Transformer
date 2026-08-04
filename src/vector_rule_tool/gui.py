@@ -41,7 +41,7 @@ MODE_LABELS = {
 }
 
 MODE_HELP = {
-    MODE_REGULARIZED: "完整覆盖原范围，并同时满足最短边、最小宽度、面积、内角和四顶点约束；只接受采购总面积更小的融合结果。",
+    MODE_REGULARIZED: "完整覆盖原范围，并同时满足最短边、最小宽度、面积、内角和四顶点约束；毗邻面强制合成整体，其他近邻面仅在减少采购面积时融合。",
 }
 
 PERFORMANCE_WORKERS = {
@@ -59,6 +59,14 @@ OPTIMIZATION_PROFILES = {
         OPTIMIZATION_PROFILE_EXTREME
     ),
 }
+
+DEFAULT_PERFORMANCE_LABEL = next(iter(PERFORMANCE_WORKERS))
+DEFAULT_OPTIMIZATION_LABEL = next(iter(OPTIMIZATION_PROFILES))
+DEFAULT_MERGE_NEARBY = True
+DEFAULT_MERGE_ONLY_SMALL = False
+DEFAULT_REPAIR_INVALID = True
+DEFAULT_ADD_AUDIT_FIELDS = True
+DEFAULT_WRITE_REPORT = False
 
 
 class _OverallProgressTracker:
@@ -234,20 +242,20 @@ class VectorRuleApp:
         self.min_angle_var = StringVar(value="60")
         self.coverage_guard_var = StringVar(value="5")
         self.extra_buffer_var = StringVar(value="0")
-        self.merge_var = BooleanVar(value=True)
+        self.merge_var = BooleanVar(value=DEFAULT_MERGE_NEARBY)
         self.merge_distance_var = StringVar(value="5")
         self.performance_var = StringVar(
-            value=next(iter(PERFORMANCE_WORKERS))
+            value=DEFAULT_PERFORMANCE_LABEL
         )
         self.optimization_var = StringVar(
-            value=next(iter(OPTIMIZATION_PROFILES))
+            value=DEFAULT_OPTIMIZATION_LABEL
         )
-        self.merge_only_small_var = BooleanVar(value=False)
+        self.merge_only_small_var = BooleanVar(value=DEFAULT_MERGE_ONLY_SMALL)
         self.only_noncompliant_var = BooleanVar(value=True)
-        self.repair_var = BooleanVar(value=True)
-        self.audit_fields_var = BooleanVar(value=True)
+        self.repair_var = BooleanVar(value=DEFAULT_REPAIR_INVALID)
+        self.audit_fields_var = BooleanVar(value=DEFAULT_ADD_AUDIT_FIELDS)
         self.update_area_var = BooleanVar(value=True)
-        self.report_var = BooleanVar(value=True)
+        self.report_var = BooleanVar(value=DEFAULT_WRITE_REPORT)
         self.progress_var = DoubleVar(value=0)
         self.progress_text_var = StringVar(value="0.00%")
         self.progress_stage_var = StringVar(value="处理进度")
@@ -421,28 +429,12 @@ class VectorRuleApp:
         ttk.Entry(frame, textvariable=self.merge_distance_var, width=10).grid(row=6, column=1, sticky="ew", pady=3)
         ttk.Label(frame, text="km（建议 5–8）", style="Card.TLabel").grid(row=6, column=2, columnspan=2, sticky="w", padx=(5, 0))
 
-        ttk.Label(frame, text="计算性能", style="Card.TLabel").grid(row=7, column=0, sticky="w", padx=(0, 8), pady=3)
-        ttk.Combobox(
+        ttk.Label(frame, textvariable=self.mode_help_var, style="Muted.Card.TLabel", wraplength=385, justify="left").grid(row=7, column=0, columnspan=4, sticky="ew", pady=(4, 3))
+        ttk.Label(
             frame,
-            textvariable=self.performance_var,
-            state="readonly",
-            values=list(PERFORMANCE_WORKERS),
-            width=25,
-        ).grid(row=7, column=1, columnspan=3, sticky="ew", pady=3)
-
-        ttk.Label(frame, text="优化强度", style="Card.TLabel").grid(row=8, column=0, sticky="w", padx=(0, 8), pady=3)
-        ttk.Combobox(
-            frame,
-            textvariable=self.optimization_var,
-            state="readonly",
-            values=list(OPTIMIZATION_PROFILES),
-            width=25,
-        ).grid(row=8, column=1, columnspan=3, sticky="ew", pady=3)
-
-        ttk.Label(frame, textvariable=self.mode_help_var, style="Muted.Card.TLabel", wraplength=385, justify="left").grid(row=9, column=0, columnspan=4, sticky="ew", pady=(4, 3))
-        ttk.Checkbutton(frame, text="融合相交或距离阈值内的范围", variable=self.merge_var).grid(row=10, column=0, columnspan=4, sticky="w")
-        ttk.Checkbutton(frame, text="仅融合原面积未达标的小范围", variable=self.merge_only_small_var).grid(row=11, column=0, columnspan=4, sticky="w")
-        ttk.Checkbutton(frame, text="自动修复无效几何", variable=self.repair_var).grid(row=12, column=0, columnspan=4, sticky="w")
+            text="默认：自动计算 · 均衡优化 · 经济融合 · 自动修复",
+            style="Muted.Card.TLabel",
+        ).grid(row=8, column=0, columnspan=4, sticky="w", pady=(1, 0))
 
     def _build_output_section(self, parent: ttk.Frame) -> None:
         frame = ttk.LabelFrame(parent, text=" 3. 输出与安全选项 ", padding=(10, 8))
@@ -738,7 +730,11 @@ class VectorRuleApp:
                 return
 
         self._append_log(f"开始处理: {input_path}")
-        merge_text = f"，融合距离≤{rule.merge_distance_km:g} km" if rule.merge_nearby else "，不融合"
+        merge_text = (
+            f"，毗邻面强制融合，经济融合距离≤{rule.merge_distance_km:g} km"
+            if rule.merge_nearby
+            else "，仅强制融合毗邻面"
+        )
         self._append_log(
             f"规则: 最短边≥{rule.min_side_km:g} km，"
             f"最小宽度≥{rule.min_width_km or 0:g} km，"
@@ -800,6 +796,8 @@ class VectorRuleApp:
             return "单面最小冗余优化"
         if "经济融合" in message:
             return "经济融合择优"
+        if "毗邻面强制融合" in message:
+            return "毗邻连通组归并"
         if "全局空间覆盖" in message or "严格质检" in message:
             return "覆盖与规则复检"
         if "质检报告" in message or "覆盖效果图" in message:
@@ -1028,8 +1026,9 @@ class VectorRuleApp:
             "每个候选都先检查完整覆盖和全部硬性规则，再按输出面积从小到大择优。"
             "这是受约束候选搜索，不宣称数学上的全局最优；深度搜索会增加候选，通常面积更小但耗时更长。\n\n"
             "融合\n"
-            "相交或距离不大于阈值的范围可以组成候选融合组，并以全部来源范围重新优化。"
-            "只有融合后的实际采购总面积更小才会接受，不会为了减少面数而增加采购面积。\n\n"
+            "相交、共边或接触的多边形会先按连通关系强制合成一个整体，再统一优化；"
+            "这项硬规则不受融合开关、面积节省判断或最大分片数限制。"
+            "其余距离不大于阈值的范围可以组成候选融合组，只有融合后的实际采购总面积更小才会接受。\n\n"
             "点与线\n"
             "点/线 SHP、GeoJSON、KML 可直接加载并输出多边形。5 km + 25 km² 的孤立点通常生成"
             "以点为中心的约 5 km × 5 km 面；相邻点或线同样只做经济融合。\n\n"
